@@ -1,190 +1,304 @@
 # Replication of de Cheveigne et al. (2018)
 
-This folder redoes Figures 2 to 7 of
+This folder reproduces Figures 2 to 7 of
 
 A. de Cheveigne, D. D. E. Wong, G. M. Di Liberto, J. Hjortkjaer, M. Slaney and E. Lalor.
 Decoding the auditory brain with canonical component analysis. NeuroImage 172 (2018) 206-216.
 https://doi.org/10.1016/j.neuroimage.2018.01.033
 
-with the models of `cca_models.py` as they are on main. The package fits and scores every
-model; the scripts here prepare the data, build the inputs of each model and run the
-cross-validation.
+The code is a line-by-line translation of the authors' MATLAB scripts: the preprocessing
+script `PP_TheOldManAndTheSea.m`, the figure scripts `Fig_A.m`, `Fig_B.m`, `Fig_D.m`,
+`Fig_E.m` and `Fig_F.m`, and the NoiseTools functions they call (`noisetools.py`). Where a
+script and the paper disagree, the paper wins, and where the paper contradicts itself, the
+script decides; every such case is listed below.
+Each step was also run in MATLAB on the same data, and the two agree to rounding error (see
+"Agreement with MATLAB").
+
+| script | paper | here |
+| --- | --- | --- |
+| `PP_TheOldManAndTheSea.m` | preprocessing | `preprocess.py` |
+| `Fig_A.m` | Figure 2, backward model | `fig2.py` |
+| `Fig_B.m` | Figure 3, forward model | `fig3.py` |
+| `Fig_D.m` | Figure 4, CCA models 1 to 3 | `fig4.py` |
+| `Fig_F.m` | Figure 5, all models and subjects | `fig5.py` |
+| `Fig_E.m` | Figure 6, filters and maps of CCA model 3 | `fig6.py` |
+| `Fig_H.m` to `Fig_H6.m`, `Fig_J.m` | Figure 7, classification | `fig7.py` |
+
+`pipeline.py` holds the start that the figure scripts share, and `plotting.py` the figure
+style of the MATLAB figures.
 
 ## Data
 
-The paper used the EEG of Di Liberto et al. (2015), recorded while subjects listened to an
-audiobook. The data are public in two places, and we take one part from each:
+- EEG: the Natural Speech folder of the Dryad release,
+  https://datadryad.org/dataset/doi:10.5061/dryad.070jc, subjects 1 to 10, 20 runs each,
+  128 Hz, cut at the start of the audio.
+- Audio: `stimuli/audio01.wav` to `audio20.wav` of OpenNeuro ds004408,
+  https://openneuro.org/datasets/ds004408, the 20 segments of the Dryad runs.
+- Electrode layout: `template/layout/biosemi128.lay` of FieldTrip
+  (https://github.com/fieldtrip/fieldtrip), which the preprocessing script uses to find the
+  neighbours of bad channels. It is not included here.
 
-- the EEG from the Natural Speech folder of the Dryad release,
-  https://datadryad.org/dataset/doi:10.5061/dryad.070jc. Subjects 1 to 10 are the subjects
-  of Di Liberto et al. (2015); each has 20 runs at 128 Hz, cut at the start of the audio.
-- the audio from `stimuli/audio01.wav` to `audio20.wav` of OpenNeuro ds004408,
-  https://openneuro.org/datasets/ds004408, at 44.1 kHz. These are the 20 segments of the
-  Dryad runs: the durations agree, and their envelopes correlate at 0.97 with the envelopes
-  that come with the Dryad files.
-
-Two environment variables point to them. Without them the scripts look in `data/` at the top
-of the repository.
+Three environment variables point to them; without them the scripts look in `data/` at the
+top of the repository.
 
     export NATURAL_SPEECH="/path/to/Natural Speech"
     export SPEECH_AUDIO=/path/to/ds004408/stimuli
+    export BIOSEMI_LAYOUT=/path/to/fieldtrip/template/layout/biosemi128.lay
+
+These are not exactly the data of the paper:
+
+- The script reads 32 excerpts per subject (trials 1 to 29 and 36 to 38); the Dryad release
+  has 20 runs. Cross-validation leaves out one of 20.
+- The script reads 512 Hz recordings, cuts them at the audio onset given by the triggers and
+  averages blocks of 4 samples. The Dryad files are already at 128 Hz and start at the audio
+  onset; we cut them to the length of the audio. OpenNeuro ds004408 also has the EEG at
+  512 Hz, but we could not match its subjects to the Dryad subjects reliably (the recording
+  we first took for EL matches none of them), so it is not used.
+- The Dryad files number the subjects 1 to 10 and give no names. Subjects 4 and 9 were
+  exported differently from the others (each run stops 0.1 s before the end of the audio),
+  and we take them to be the two that the paper left out. The names of the script, in
+  alphabetical order, then fall on the other eight: AC 1, BQ 2, ChW 3, EL 5, JOS 6, MC 7,
+  NM 8, TT 10. The authors have not confirmed this. EL, the example subject of the paper,
+  also has the highest scores here.
 
 ## Running
 
     python replication/preprocess.py
-    python replication/replicate.py
-    python replication/figures.py
-    python -m unittest replication/test_leakage.py
+    python replication/fig2.py
+    python replication/fig3.py
+    python replication/fig5.py
+    python replication/fig4.py
+    python replication/fig6.py
+    python replication/fig7.py
+    python -m unittest replication/test_noisetools.py
 
-`preprocess.py` writes `prepared/` in a few minutes. `replicate.py` writes `results/` and
-`models/`. Both take subject numbers, so subjects can run side by side; with two threads each,
-the eight subjects took an hour and a half on a 15-core machine:
+`fig3.py` needs the output of `fig2.py`, and `fig4.py` and `fig7.py` that of `fig5.py`.
+`preprocess.py` and `fig5.py` also take Dryad subject numbers, so subjects can run side by
+side. The first call of `preprocess.py` prepares the audio too, so it runs alone:
 
-    for s in 1 2 3 5 6 7 8 10; do OMP_NUM_THREADS=2 python replication/replicate.py $s & done
+    python replication/preprocess.py 5
+    for s in 1 2 3 6 7 8 10; do python replication/preprocess.py $s & done; wait
+    for s in 5 1 2 3 6 7 8 10; do OMP_NUM_THREADS=2 python replication/fig5.py $s & done; wait
+    python -c "import sys; sys.path.insert(0, 'replication'); import fig5; fig5.draw()"
 
-`figures.py` writes the figures and `stats.txt` to `figures/`. Besides numpy, scipy and
-matplotlib, the scripts need mne, for the electrode positions and the scalp maps.
+With the subjects side by side on a 15-core laptop, the preprocessing takes about 3 minutes
+and `fig5.py` about 4; `fig7.py` takes about 4 minutes and the other scripts a minute or two
+each.
 
-`results/<subject>.npz` holds every score, by shift, trial and component, for the trial left
-out and for the training trials, and what the figures need. `models/<subject>.npz` holds the
-six models fitted on all trials at their best shift, and is kept in the repository. For each
-model there is the shift (`backward_shift`, in samples at 64 Hz), the PCA matrices of the EEG
-side (`cca3_pca1`, `cca3_pca2`), the weights (`cca3_x_weights` and `cca3_y_weights`, or
-`backward_coef`) and the means they apply to (`cca3_x_mean`, `cca3_y_mean`), plus the channel
-of the forward model (`forward_channel`). The features they apply to are built as in
-`replicate.features`.
+Besides numpy, scipy and matplotlib, the scripts need mne for the scalp maps.
 
-## Following the paper
+Outputs:
 
-The method is the one in the text of the paper. Where the text says nothing, we did what the
-authors' MATLAB scripts do, and where the two disagree, we kept the text. Nothing was chosen
-by comparing results with the published figures.
+- `prepared/`: 120 principal components of each run and the matrix back to the 128
+  channels, as the preprocessing script saves them. Not in the repository.
+- `results/`: the curves, maps and scores behind each figure. Not in the repository.
+- `models/`: the fitted models, in the repository. `fig2.npz` and `fig3.npz` (the backward
+  and forward models of Figures 2 and 3: the weights of all 20 folds at the best shift),
+  `fig5_<name>.npz` (for each subject and model, the PCA matrices, the best shift, and the
+  weights of all 20 folds at that shift) and `fig6.npz` (CCA model 3 fitted on all trials).
+- `figures/`: the six figures.
 
-Subjects. The paper used 8 of the 10 subjects and left out two recorded with a 160-channel
-system. The Dryad files do not say which these are, but subjects 4 and 9 were exported
-differently from the others: each of their runs stops 0.1 s before the end of the audio, with
-the same length for both subjects, whereas the runs of the other eight go on for 1 to 5 s
-after it. We take 4 and 9 to be the two the paper left out. Passing `4 9` to the scripts runs
-them too.
+## Where the scripts and the paper differ
 
-Trials. The Dryad release has 20 runs of about 3 minutes per subject, where the paper had 32
-excerpts of about 155 s. Cross-validation leaves out one of the 20.
+- Envelope. The scripts take the power 0.3 of the envelope (`Fig_E.m` none); the paper
+  says 1/3. We use 1/3.
+- Order of the preprocessing. The paper lists downsampling to 64 Hz, detrending, STAR and
+  the 20 ms boxcar, but the boxcar is there to suppress 50 Hz and its harmonics, which a
+  64 Hz rate cannot hold, so the list is not the order the steps ran in. We keep the order
+  of the scripts: boxcar at 128 Hz, detrending, bad channels and STAR in the preprocessing,
+  then high-pass, reference and 64 Hz at the start of each figure script.
+- Outliers. The preprocessing script finds bad channels with `nt_find_bad_channels`,
+  removes them, interpolates outlier samples of the other channels with `nt_outliers`, and
+  rebuilds each bad channel from its three nearest good neighbours, weighted by inverse
+  distance. The paper says that outliers were removed with STAR, and does not mention bad
+  channels. We use STAR (`nt_star`, default settings) where the script calls
+  `nt_outliers`, and keep the bad-channel step with the script's thresholds. The script
+  calls the interpolation `nt_interp_bad_channels`; NoiseTools has it as
+  `nt_interpolate_bad_channels`.
+- Reference. The scripts subtract the mean over channels (times 0.999) only from the
+  channels used for the topographies and the forward model; the models are fitted on
+  principal components of the unreferenced EEG. The paper re-references the EEG before any
+  analysis. We subtract 0.999 times the mean from every run first, so every PCA works on the
+  128 re-referenced channels.
+- Forward model. The Methods say that it predicts the combination of channels found by the
+  backward model; the Results and the caption of Figure 3 say that it predicts the best EEG
+  channel. Where the paper contradicts itself the scripts decide, and `Fig_F.m` predicts
+  one channel: the one most correlated with the envelope in the backward model's
+  topography.
+- CCA model 2. Script: 80 PCs with 10 lags, then a PCA to 40. Paper: 60 PCs with 10 lags,
+  then 40. The envelope has 40 lags in both.
+- CCA model 2+. Script: 80 PCs with 20 lags, then a PCA to 80. Paper: 60 PCs with 10 lags,
+  then 80. The envelope has 80 lags in both.
+- CCA model 3. Script: 80 PCs, boxcars of `unique(round(2.^(0:0.25:7)))` samples, differences
+  taken along the whole row of the filter bank (so also between the last band of a PC and the
+  first band of the next), then a PCA to 160 on both sides. Paper: 60 PCs, 21 bands per PC
+  (impulse responses of 2 to 128 samples), a PCA of the 1260 to 139, and the 21 bands of the
+  envelope. The 21 bands come from the same formula with a step of 0.28. As in `Fig_F.m`,
+  the bands of the envelope also go through `nt_pca`, which keeps all 21.
+- Figure 6, model. `Fig_E.m` has its own version of CCA model 3: 40 PCs, the 23 bands of
+  `Fig_F.m`, and a PCA to 160 of the EEG side only. We use the paper's CCA model 3, as in
+  Figure 5.
+- Figure 6, filters. `Fig_E.m` plots the square root of the normalized amplitude of each
+  filter, and so does the published figure: the floors of its curves are the square roots of
+  those of the amplitude. The caption and the text call the curves the amplitude. Where the
+  paper contradicts itself the scripts decide, so we plot the square root too.
+- Figure 6, shift. `Fig_E.m` picks the shift with `max(R(:,1))`. With the NoiseTools of 2023,
+  where `R` has a row per component, this compares the components at the first shift. The
+  comment on that line ("best correlation for first CC") and the paper mean the shift where
+  the first CC correlates best, and that is the shift we use.
+- Figure 6, maps. The Results compute them from the filtered envelope, the caption from the
+  EEG component. `Fig_E.m` correlates each channel with the filtered envelope, and so do we.
+- Figure 7. `Fig_H.m` to `Fig_H6.m` and `Fig_J.m` apply the CCA fit that leaves out the
+  first trial to every trial, smooth the squared distance between the normalized components
+  over windows that overlap, and compute d' and the error of a nearest-mean classifier
+  (`nt_dprime`) on those same data. Their models are not those of Figure 5 either: `Fig_H.m`
+  has its own CCA model 3 (40 PCs, 23 bands, a PCA to 120), `Fig_H3.m` relates 40 PCs to the
+  envelope, and `Fig_H4.m` predicts the first PC of the EEG from 160 lags of the envelope.
+  The paper describes another procedure, which we follow with the models of Figure 5:
+  correlations over segments of 1 to 64 s that do not overlap, a linear discriminant trained
+  on the segments of the other trials and tested on the segments of the trial left out, with
+  the CCA fit that leaves that trial out, and chance given by the 95th percentile over 1000
+  permutations of the labels. Panel (b) shows CCs up to 12, as the paper says (`Fig_J.m`:
+  10). Where the paper says nothing, the scripts decide: the mismatched audio is the envelope
+  side of all trials played backwards (`flipud`), the joint discriminant uses the first 6
+  CCs, and the spectral centroid is computed as in `Fig_J.m`.
 
-Preprocessing, run by run: robust detrending with a 10th order polynomial, STAR with the
-default settings of NoiseTools, a 20 ms boxcar, a high-pass at 0.1 Hz (Butterworth, order 2),
-the mean over channels as reference, and 64 Hz. The text gives 64 Hz first, but the boxcar is
-there to remove 50 Hz, which a 64 Hz rate cannot hold, so as in the scripts we stay at 128 Hz
-until the end. The high-pass filter starts in the steady state of the first sample, so that
-the onset of a run makes no step; the scripts remove an offset before filtering for the same
-reason. The envelope is the squared audio averaged over 1/64 s, to the power 1/3 (the scripts
-use 0.3).
+## Details kept from the scripts
 
-Broken electrodes. Some runs have electrodes that are bad for the whole run. STAR cannot
-repair those, as it only replaces short stretches of a channel, and the average reference
-then spreads them to every channel. The text does not say how they were handled. The authors'
-preprocessing script finds them right after detrending with `nt_find_bad_channels`, cleans
-the other channels, and replaces each bad one by the mean of its three nearest good
-neighbours, weighted by inverse distance. We do the same, with the thresholds of the script
-(see `bad_channels` in `preprocess.py`), with STAR as the cleaning step, and with the
-electrode positions of the standard BioSemi cap in MNE where the script used a 2D layout.
-Depending on the subject, this finds 2 to 13 bad channels per run on average;
-`prepared/<subject>.npz` lists them. Every step works on one run at a time, so preprocessing
-carries nothing from one trial to another.
+- Lags. `nt_multishift` adds future samples (t to t + 79), and `nt_relshift` pairs x(t +
+  shift) with y(t). A model with lags of the envelope therefore needs a positive shift as
+  long as its lags to look back in time: the forward model, with 80 lags, needs at least 79
+  samples (1.23 s), and its curve in Figure 3 peaks at +1.25 s.
+- `Fig_A.m` and `Fig_F.m` detrend the EEG a second time (10th order polynomial); `Fig_B.m`
+  and `Fig_E.m` do not.
+- The high-pass filter (Butterworth, order 2, 0.1 Hz) runs after
+  `nt_demean(y, round(sre/HPF))`, which takes the scalar as a sample index and subtracts the
+  sample at 10 s.
+- The topographies (Figure 2, and the channel of the forward model) come from the fit that
+  leaves out the first trial. The forward model predicts the channel with the largest
+  correlation in that topography.
+- Figure 3 takes the channel and the shift from Figure 2, does not detrend a second time,
+  does not demean the envelope, and draws the filter fitted without the first trial.
+- Figure 6 is one fit on all trials (`nt_cca`), on the shifts
+  `unique([-100:5:100, -40:2:40])`, with 1 added to the bands of the envelope "to force CCA
+  to zero out DC".
+- NoiseTools of 29 April 2023, except that the covariances CCA is fitted on are not demeaned:
+  the scripts were written for the version of 2017, which did not demean them, and `Fig_E.m`
+  relies on that.
+- `nt_proximity` of 2023 keeps the distances to the first 127 channels only, so the
+  interpolation of bad channels stops with an error when channel 128 is among the nearest
+  good neighbours (subject ChW, run 2). We use the whole table of distances, as the help of
+  `nt_proximity` describes it.
+- CCA leaves the sign of each component open. The map of Figure 2 is drawn as the
+  correlation with the envelope, the filter of Figure 3 with a positive weight on the EEG
+  channel, and each map of Figure 6 with its largest value positive.
 
-Shifts. 93 shifts from -3 to 7 s, the grid of the scripts. A positive shift delays the
-envelope relative to the EEG, as in the caption of Figure 2.
+## Where the test trial is seen
 
-Models, with every PCA fitted on the training trials of the fold:
+Cross-validation (`nt_cca_crossvalidate`) fits every fold without its trial, and
+`test_noisetools.py` checks that. Other steps of the scripts look at all trials, and we keep
+them, since they are part of the method that produced the published figures:
 
-    backward   EEG: 80 PCs                           envelope
-    forward    EEG: the best channel                 envelope: 80 lags
-    CCA 1      EEG: 40 PCs                           envelope: 40 lags
-    CCA 2      EEG: 60 PCs x 10 lags, then 40 PCs    envelope: 40 lags
-    CCA 2+     EEG: 60 PCs x 10 lags, then 80 PCs    envelope: 80 lags
-    CCA 3      EEG: 60 PCs x 21 bands, then 139 PCs  envelope: 21 bands
+- the PCA of the preprocessing (120 components) and the PCAs that start each model are
+  fitted on all trials, the trial left out included;
+- the channel of the forward model is chosen with the backward model's best shift, which
+  is picked on the scores of the trials left out;
+- the score of a model in Figures 4 and 5 is the peak, over shifts, of its mean correlation
+  on the trials left out;
+- in Figure 7, the audio played backwards comes from all trials, so a training segment can be
+  paired with audio of the trial left out.
 
-Lags look back, as in Eqs. 9 to 12, and the first samples of each trial, where some lags are
-missing, are dropped rather than padded with zeros. The scripts use 80 PCs before the lags
-of CCA 2, and 160 PCs after the filter bank of CCA 3; we use the numbers in the text.
+## Agreement with MATLAB
 
-Forward model. The Methods say it predicts the best combination of channels found by the
-backward model; the Results and the caption of Figure 3 say it predicts the best EEG
-channel. We follow the Results and Figure 3: all 128 channels are predicted, and the channel
-predicted best on the training trials is the one scored, separately in each fold and at each
-shift.
+Every step was also run in MATLAB R2025b on the same files: the authors' scripts, changed
+only where this README says the paper decides, with the NoiseTools of 29 April 2023 and the
+two changes above (covariances of CCA not demeaned, the whole table of distances in
+`nt_proximity`). A few gaps had to be filled. `nt_resample_interp`, which the preprocessing
+script calls and NoiseTools no longer has, was rebuilt from its documentation (spline
+interpolation with `interp1`), and the layout file was read directly rather than with
+FieldTrip's `ft_prepare_layout`. For R2025b, `nt_whoss`, which prints memory use, does
+nothing, and `nt_star` does not smooth its distances when they are NaN, which older versions
+of `filtfilt` let through. The largest differences, relative to the largest value of each
+quantity:
 
-CCA 3 filter bank. Differences between causal boxcars of neighbouring lengths. The scripts
-take the lengths from `unique(round(2.^(0:0.25:7)))`, which gives 23 bands. The text has 21
-bands with impulse responses from 2 to 128 samples, which is what the same formula gives
-with a step of 0.28.
+| step | compared on | difference |
+| --- | --- | --- |
+| audio at 16384 Hz | 20 runs | 2e-16 |
+| bad channels | 160 runs | none |
+| interpolation of the bad channels | 160 runs | none |
+| preprocessed EEG, rebuilt from the 120 PCs | 8 subjects | 1.6e-11 |
+| Figure 2: train and test curves, map | EL | 1.6e-13 |
+| Figure 3: curve, filter | EL | 2.2e-12 |
+| Figures 4 and 5: curves of every CC of the six models | 8 subjects | 1.1e-10 |
+| Figure 6: correlations, filter amplitudes, maps | EL | 8e-9 |
 
-Scores. At each shift, the correlation on the trial left out, averaged over the 20 folds.
-As in the paper, the score of a model (Figure 5) is the peak of this curve over shifts.
-Picking the peak looks at the test trials, so `stats.txt` also gives the score when each
-fold takes the shift that fits its own training trials best.
-
-Figure 7 follows the text, not the scripts, which classify their training data with
-overlapping windows and a distance instead of the correlation. Each trial is cut into
-segments of 1 to 64 s that do not overlap. For each segment, the EEG side of a model is
-correlated with the audio side of the same trial (match) and of another trial (mismatch).
-In each fold, an LDA is trained on the segments of the 19 training trials and tested on the
-segments of the trial left out. The model of the fold is the one fitted without that trial,
-at the shift that fits its training trials best, and the mismatched audio of the training
-segments comes from other training trials, so nothing of the test trial reaches the model,
-the shift or the classifier. The joint classifier uses the first 6 CC pairs of CCA 3, as
-the scripts do. The d' of a single CC or model is that of its correlations on the segments
-left out, pooled over the folds, and the d' of the joint classifier is that of its output. The
-dashed line is the 95th percentile of 1000 runs with the match and mismatch labels shuffled.
-
-Figures 2, 3 and 6 show models fitted on all trials at the best shift, as in the scripts.
-The curves at the top of Figure 6 are the square root of the normalized amplitude, as in the
-published figure, although its caption says amplitude. The maps below are correlations of
-each EEG channel with the audio side of each CC pair, as the text says (the caption says the
-EEG side). Where values fall outside the axes of the published figures, the axes are widened
-(Figure 7 (b) and (c)).
-
-The example subject, s1, is the subject with the best mean score over the six models, as
-subject EL is in the paper. `stats.txt` gives the Dryad number of every subject.
-
-`test_leakage.py` replaces the trial left out by other data and checks that the PCAs, the
-weights, the forward model's channel and the classifier's training data of the fold do not
-change.
+The choices made on the way are the same too: the best shift of every model and subject,
+the channel of every forward model and the shift of Figure 6. Figure 7 follows the paper
+rather than the scripts, so it has no MATLAB counterpart; it starts from the fold weights of
+Figure 5.
 
 ## Results
 
-`figures/` has the six figures, and `figures/stats.txt` the numbers behind Figure 5, the tests
-and the classification scores of s1.
+Figure 5, the peak correlation of each model, here and (in brackets) read off the published
+figure:
 
-Mean score over the eight subjects, with the values of the paper read off its Figure 5:
+| subject | backward | forward | CCA 1 | CCA 2 | CCA 2+ | CCA 3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| EL | 0.134 (0.141) | 0.150 (0.152) | 0.165 (0.182) | 0.240 (0.250) | 0.282 (0.308) | 0.386 (0.367) |
+| AC | 0.078 (0.059) | 0.064 (0.047) | 0.084 (0.106) | 0.089 (0.103) | 0.118 (0.113) | 0.215 (0.167) |
+| BQ | 0.064 (0.073) | 0.076 (0.066) | 0.095 (0.095) | 0.130 (0.136) | 0.131 (0.160) | 0.236 (0.193) |
+| ChW | 0.091 (0.074) | 0.095 (0.078) | 0.098 (0.083) | 0.114 (0.108) | 0.120 (0.104) | 0.195 (0.159) |
+| JOS | 0.105 (0.116) | 0.108 (0.112) | 0.141 (0.143) | 0.170 (0.171) | 0.176 (0.180) | 0.271 (0.267) |
+| MC | 0.049 (0.046) | 0.048 (0.053) | 0.055 (0.050) | 0.079 (0.100) | 0.087 (0.113) | 0.156 (0.132) |
+| NM | 0.125 (0.094) | 0.110 (0.092) | 0.162 (0.145) | 0.198 (0.173) | 0.230 (0.204) | 0.315 (0.218) |
+| TT | 0.106 (0.095) | 0.184 (0.179) | 0.169 (0.172) | 0.196 (0.198) | 0.261 (0.243) | 0.349 (0.337) |
+| mean | 0.094 (0.087) | 0.104 (0.097) | 0.121 (0.122) | 0.152 (0.155) | 0.176 (0.178) | 0.265 (0.230) |
 
-    model      paper   here    here, with each fold's shift chosen on its training trials
-    backward   0.087   0.093   0.090
-    forward    0.097   0.106   0.102
-    CCA 1      0.122   0.128   0.120
-    CCA 2      0.155   0.159   0.155
-    CCA 2+     0.178   0.179   0.170
-    CCA 3      0.230   0.272   0.265
+For each model, the scores here and in the paper put the subjects in nearly the same order
+(Spearman correlation 0.88 to 0.98). From the backward model to CCA models 1, 2, 2+ and 3,
+each model scores above the one before it for every subject here, and for 7 or 8 of the 8 in
+the paper. The means differ from the paper's by less than 0.01, except for CCA model 3
+(0.265 against 0.230).
 
-The models rank as in the paper, and CCA 3 is the best model for every subject. Only CCA 3 is
-clearly higher than in the paper. The example subject, s1 (Dryad subject 5), scores 0.135,
-0.147, 0.170, 0.242, 0.282 and 0.395, where EL scores 0.141, 0.152, 0.182, 0.250, 0.308 and
-0.367. The Dryad release does not say which subject is which, so s2 to s8 need not be the s2
-to s8 of the paper. In the paper, the rank-sum tests of the CCA models against the backward and
-forward models, and of CCA 3 against every other model, all give p < 0.002. Here, the four CCA
-models together give p = 0.0004 against the backward model and p = 0.006 against the forward
-model, and CCA 3 gives p = 0.0002 to 0.001 against the backward, forward and CCA 1 models,
-0.01 against CCA 2 and 0.03 against CCA 2+.
+For EL, the paper gives about 0.09 for single channels (here 0.105), about 0.13 for the
+backward model (0.134) and nearly 0.4 for the first CC of CCA model 3 (0.386). The paper also
+reports Wilcoxon rank-sum tests between models; the scripts do not compute them and the
+paper does not say what the samples were, so they are not reproduced.
 
-The curves peak at other shifts than in the paper. Here the best shifts lie between -0.7 and
-+0.5 s, about where the EEG follows the envelope; the forward model peaks mostly at negative
-shifts, as its 80 lags reach 1.25 s into the past of the envelope. In Figures 2 to 4 of the
-paper, every curve peaks near +1 s. The Dryad EEG starts at the onset of the audio, so this
-points to an offset of about 1 s between EEG and audio in the recordings used for the paper,
-not to a difference in the method. The data were not shifted to match.
+Figure 7, subject EL, here and (in brackets) read off the published figure:
 
-In Figure 7, the CCA classifiers of s1 are close to those of the paper: at 64 s, 98.8% correct
-for the joint classifier and 95.0% for the first CC, against about 97% and 91%. The backward
-and forward models do better than in the paper, with d' of 2.3 and 2.5 at 64 s (about 1.0 and
-0.5 in the paper) and 87.5% and 88.8% correct (about 70% and 65%). On 64 s segments their
-correlations average 0.14, close to the scores of EL in Figure 5, and vary by about 0.06 from
-segment to segment, which gives these d'. The published d' would need twice that spread.
+| | d' at 1 s | d' at 64 s | % correct at 1 s | % correct at 64 s |
+| --- | --- | --- | --- | --- |
+| CCA, joint | 0.84 (0.55) | 5.75 (3.6) | 67.9 (64) | 97.6 (96.5) |
+| CCA, first CC | 0.42 (0.45) | 3.76 (2.7) | 58.2 (60) | 97.6 (90.5) |
+| backward | 0.34 (0.1) | 2.04 (1.05) | 56.1 (52) | 85.7 (70.5) |
+| forward | 0.38 (0.08) | 2.79 (0.55) | 58.1 (51.5) | 92.7 (65) |
+| chance | | | 51.0 (50.5) | 59.5 (56) |
+
+As in the paper, the joint discriminant does best and CCA does better than the backward and
+forward models, but the values are higher here, most of all for the backward and forward
+models, and the forward model comes out above the backward model. Scored the way the scripts
+score them (smoothed squared distances, the fit without trial 1 applied to every trial),
+these data give about the same values (at 64 s, 3.4 for the first CC and 2.1 for the
+backward model), so the gap comes with the data more than with the procedure. The forward
+model of the published panels is also another model (`Fig_H4.m`).
+
+Other differences that remain:
+
+- Figure 2: the test curve has its two peaks where the paper's has them, near 0 s and near
+  +1 s, but here the one near 0 s is the higher. The train curve stays near 0.08 away from
+  the peaks, against 0.06.
+- Figure 3: the curve has the paper's shape and peaks at +1.25 s, the paper's near +1.1 s
+  (0.145 against about 0.165), but the filter has large first and last weights that the
+  published one does not have.
+- Figure 4: the first CC falls faster after its peak near 0 s, where the paper's stays high
+  up to about +1.5 s.
+- Figure 6: the filters of the first CCs have the paper's shapes, peaking at higher
+  frequencies from one CC to the next, but from CC 3 on they differ in detail, and the maps of
+  CCs 3 to 12 are about five times stronger than in the paper.
+
+Since each step agrees with MATLAB, these differences come with the data: 20 runs of the
+Dryad release at 128 Hz rather than the 32 excerpts at 512 Hz, and possibly subjects matched
+to the wrong names. The original recordings of the 32 excerpts, or the files that the
+scripts save (`eeg_PP2/`, `audio_PP.mat`), would allow comparing with the published numbers
+directly rather than only with MATLAB on the Dryad data.
