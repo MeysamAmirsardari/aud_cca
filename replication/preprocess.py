@@ -8,11 +8,11 @@ Audio (the wav files of the OpenNeuro release, ds004408): first channel,
 
 EEG (the time-locked 128 Hz files of the Dryad release): cut to the length of
 the audio, 20 ms boxcar, robust detrending with a 10th order polynomial, bad
-channels set aside, STAR on the others, bad channels interpolated from their
-three nearest neighbours, then a PCA over all 20 runs that keeps 120
-components. The authors' script reads 512 Hz recordings and averages blocks of
-4 samples; the Dryad files are already at 128 Hz. Where the script removes
-outliers with nt_outliers, the paper says STAR was used, and we use STAR.
+channels set aside, outlier samples of the others replaced (thresh 2, 4
+iterations), bad channels interpolated from their three nearest neighbours,
+then a PCA over all 20 runs that keeps 120 components. The authors' script
+reads 512 Hz recordings and averages blocks of 4 samples; the Dryad files are
+already at 128 Hz.
 
 The neighbours come from FieldTrip's biosemi128.lay (template/layout), which
 is not included here: set BIOSEMI_LAYOUT to its path, or put it in data/.
@@ -25,7 +25,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.io import loadmat, wavfile
 
-import noisetools as nt
+import utils
 
 HERE = Path(__file__).resolve().parent
 EEG = Path(os.environ.get("NATURAL_SPEECH", HERE.parent / "data" / "Natural Speech")) / "EEG"
@@ -57,30 +57,31 @@ def main(subjects):
             y, bad = preprocess(y, coordinates)
             yy.append(y)
             print(f"subject {s}, run {run}: {len(y)} samples, bad channels {(bad + 1).tolist()}", flush=True)
-        topcs = nt.pcarot(nt.cov(yy))[0]
+        topcs = utils.pcarot(utils.cov(yy))[0]
         np.savez(OUT / f"{s}.npz", *[y @ topcs[:, :120] for y in yy], frompcs=np.linalg.pinv(topcs))
 
 
 def read_audio(run):
     sr, x = wavfile.read(AUDIO / f"audio{run:02d}.wav")
     x = x[:, 0] / 32768 if x.ndim > 1 else x / 32768
-    x = nt.smooth(x[:, None], np.ceil(sr / SRA))[:, 0]
+    x = utils.smooth(x[:, None], np.ceil(sr / SRA))[:, 0]
     t = np.arange(len(x)) * (sr / SRA)
     t = t[t <= len(x) - 1]
     return CubicSpline(np.arange(len(x)), x)(t)
 
 
 def preprocess(y, coordinates):
-    y = nt.smooth(y, SRE / 50)
-    y, _ = nt.detrend(y, 10)
-    bad = nt.find_bad_channels(y, 0.5, 3, 3000, 1.5)
-    to_good, from_good = nt.interpolate_bad_channels(bad, coordinates)
-    return nt.star(y @ to_good)[0] @ from_good, bad
+    y = utils.smooth(y, SRE / 50)
+    y, w = utils.detrend(y, 10)
+    bad = utils.find_bad_channels(y, 0.5, 3, 3000, 1.5)
+    to_good, from_good = utils.interpolate_bad_channels(bad, coordinates)
+    w, y = utils.outliers(y @ to_good, w @ to_good, 2, 4)
+    return y @ from_good, bad
 
 
 def layout():
-    """Positions of the 128 channels in biosemi128.lay; nt_proximity drops
-    the last two rows (COMNT and SCALE)."""
+    """Positions of the 128 channels in biosemi128.lay, without the last two
+    rows (COMNT and SCALE)."""
     rows = [line.split() for line in LAYOUT.read_text().splitlines() if line.strip()]
     return np.array([[float(r[1]), float(r[2])] for r in rows[:-2]])
 

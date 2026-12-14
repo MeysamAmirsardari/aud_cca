@@ -8,7 +8,7 @@ own. The paper describes another procedure, and that one is used here:
 - correlation scores over non-overlapping segments of 1 to 64 s;
 - each trial is classified with the CCA fit that leaves it out, by a linear
   discriminant trained on the segments of the other trials;
-- d' is |difference of the means| / sqrt(mean of the two variances), as in nt_dprime;
+- d' is |difference of the means| / sqrt(mean of the two variances);
 - chance is the 95th percentile of the score over 1000 permutations of the labels.
 Where the paper is silent, the scripts decide. The mismatched audio is the
 concatenation of every trial's envelope components played backwards (flipud).
@@ -21,7 +21,7 @@ from scipy.signal import welch
 from scipy.signal.windows import hamming
 
 import fig5
-import noisetools as nt
+import utils
 import plotting
 from pipeline import EXAMPLE, MODELS, RATE, RESULTS, SUBJECTS
 
@@ -74,9 +74,9 @@ def segments(yy, xx, a, b, shift):
     as in Fig_J.m. The segments do not cross the trials' boundaries."""
     eeg, env = [], []
     for y, x in zip(yy, xx):
-        e, v = nt.relshift(y @ a, x @ b, shift)
-        eeg.append(nt.normcol(e))
-        env.append(nt.normcol(v))
+        e, v = utils.relshift(y @ a, x @ b, shift)
+        eeg.append(utils.normcol(e))
+        env.append(utils.normcol(v))
     bounds = np.cumsum([0] + [len(e) for e in eeg])
     eeg, env = np.vstack(eeg), np.vstack(env)
     other = env[::-1]
@@ -165,7 +165,7 @@ def classify(folds, components, permutations=0):
 
 def centroid(x):
     """Spectral centroid of each column, from the power spectrum that
-    nt_spect_plot2(x, 1024, [], [], sr) computes (pwelch)."""
+    Fig_J.m computes (Welch, Hamming windows of 1024 samples)."""
     f, s = welch(x, RATE, window=hamming(1024), nperseg=1024, noverlap=512, nfft=1024, detrend=False, axis=0)
     return (s * f[:, None]).mean(0) / s.mean(0)
 

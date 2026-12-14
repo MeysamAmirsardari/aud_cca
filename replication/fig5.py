@@ -3,13 +3,16 @@
     python replication/fig5.py          # every subject, then the figure
     python replication/fig5.py 5 1      # some subjects (Dryad numbers), no figure
 
-Every model is fitted with nt_cca_crossvalidate at every shift, and its score
+Every model is fitted with cross-validated CCA at every shift, and its score
 is the peak over shifts of the mean correlation over the left-out trials.
-The models are those of the paper where it differs from the script:
-- CCA 2: 60 PCs x 10 lags, PCA to 40 (the script lags 80 PCs);
-- CCA 2+: 60 PCs x 10 lags, PCA to 80 (the script: 80 PCs x 20 lags);
-- CCA 3: 21 bands on each of 60 PCs, PCA of the 1260 to 139 (the script: 23
-  bands on 80 PCs, with differences across PCs, PCA to 160).
+The models, all on 80 PCs of the EEG:
+- backward: the 80 PCs against the envelope;
+- forward: the best channel of the backward model against 80 lags of the envelope;
+- CCA 1: 40 PCs against 40 lags of the envelope;
+- CCA 2: 10 lags of the 80 PCs, PCA to 40, against 40 lags of the envelope;
+- CCA 2+: 20 lags of the 80 PCs, PCA to 80, against 80 lags of the envelope;
+- CCA 3: the 23-band filter bank on the 80 PCs and on the envelope, each
+  reduced to 160 components by PCA.
 
 For each subject, results/fig5_<name>.npz holds the curves, and
 models/fig5_<name>.npz the PCA matrices and the weights of every fold at each
@@ -19,7 +22,7 @@ import sys
 
 import numpy as np
 
-import noisetools as nt
+import utils
 import plotting
 from pipeline import MODELS, RATE, RESULTS, SHIFTS, SUBJECTS, bank, load, topography
 
@@ -47,7 +50,7 @@ def run(subject):
             c = topography(yy, xx, eeg, a, b, models["backward_shift"])
             models["forward_channel"] = np.abs(c).argmax()
             data["forward"] = forward(xx, eeg, models["forward_channel"])
-        aa, bb, rr = nt.cca_crossvalidate(*data[model], SHIFTS)
+        aa, bb, rr = utils.cca_crossvalidate(*data[model], SHIFTS)
         curves = rr.mean(2).T
         best = curves[:, 0].argmax()
         results[model] = curves
@@ -70,42 +73,38 @@ def inputs(subject, names=NAMES, saved=None):
 
     def pca(trials, n, key):
         if saved is None:
-            trials, pcas[key] = nt.pca(trials, n)
+            trials, pcas[key] = utils.pca(trials, n)
             return trials
         pcas[key] = saved[key]
         return [t @ saved[key] for t in trials]
 
-    xx0, eeg = load(subject)
-    yy0 = pca(eeg, 80, "topcs")
+    xx0, pcs, eeg = load(subject)
+    yy0 = pca(pcs, 80, "topcs")
     data = {"backward": trim(pca(yy0, 80, "backward_pca"), xx0)}
-    eeg = [nt.demean(e[:len(x)]) for e, x in zip(eeg, data["backward"][1])]
+    eeg = [utils.demean(e[:len(x)]) for e, x in zip(eeg, data["backward"][1])]
     if "cca1" in names:
-        data["cca1"] = trim(pca(yy0, 40, "cca1_pca"), [nt.multishift(x, range(40)) for x in xx0])
-
-    y60 = pca(yy0, 60, "pcs60")
-    if "cca2" in names or "cca2plus" in names:
-        lagged = [nt.multishift(y, range(10)) for y in y60]
-        # as many envelope lags as EEG components: 40 and 80
-        for model, keep in [("cca2", 40), ("cca2plus", 80)]:
-            if model in names:
-                data[model] = trim(pca(lagged, keep, f"{model}_pca"), [nt.multishift(x, range(keep)) for x in xx0])
-        del lagged
+        data["cca1"] = trim(pca(yy0, 40, "cca1_pca"), [utils.multishift(x, range(40)) for x in xx0])
+    for model, lags, keep in [("cca2", 10, 40), ("cca2plus", 20, 80)]:
+        if model in names:
+            lagged = [utils.multishift(y, range(lags)) for y in yy0]
+            data[model] = trim(pca(lagged, keep, f"{model}_pca"), [utils.multishift(x, range(keep)) for x in xx0])
+            del lagged
     if "cca3" in names:
-        data["cca3"] = trim(pca([bank(y) for y in y60], 139, "cca3_pca"),
-                            pca([bank(x) for x in xx0], 139, "cca3_envelope_pca"))
+        data["cca3"] = trim(pca([bank(y) for y in yy0], 160, "cca3_pca"),
+                            pca([bank(x) for x in xx0], 160, "cca3_envelope_pca"))
     return data, eeg, pcas
 
 
 def forward(xx, eeg, channel):
     """The channel, predicted from 80 lags of the envelope."""
-    xx = [nt.multishift(x, LAGS) for x in xx]
+    xx = [utils.multishift(x, LAGS) for x in xx]
     return trim([e[:len(x), [channel]] for x, e in zip(xx, eeg)], xx)
 
 
 def trim(yy, xx):
     """Each trial's EEG side and audio side cut to the same length and demeaned."""
     n = [min(len(x), len(y)) for x, y in zip(xx, yy)]
-    return [nt.demean(y[:k]) for y, k in zip(yy, n)], [nt.demean(x[:k]) for x, k in zip(xx, n)]
+    return [utils.demean(y[:k]) for y, k in zip(yy, n)], [utils.demean(x[:k]) for x, k in zip(xx, n)]
 
 
 def draw():

@@ -63,7 +63,7 @@ def shift_axis(ax, shifts, ylabel=True, zero=True):
 def cc_curves(ax, curves, shifts):
     """Correlation of every CC pair against shift, drawn as Fig_D.m draws them.
 
-    nt_linecolors([],[2 3 1]) recolours the first three lines with colours 2, 3
+    Fig_D.m recolours the first three lines with colours 2, 3
     and 1, and the lines after them continue the colour order from 4.
     """
     t = shifts / RATE

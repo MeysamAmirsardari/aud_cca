@@ -10,7 +10,7 @@ arbitrary in CCA; it is drawn with a positive weight on the EEG channel.
 import numpy as np
 from scipy.signal import freqz
 
-import noisetools as nt
+import utils
 import plotting
 from pipeline import EXAMPLE, MODELS, RATE, RESULTS, SHIFTS, load
 
@@ -20,12 +20,12 @@ LAGS = np.arange(80)
 def main():
     fig2 = np.load(RESULTS / "fig2.npz")
     channel, best = int(fig2["channel"]), int(fig2["shift"])
-    xx, eeg = load(EXAMPLE, detrend=False)
+    xx, _, eeg = load(EXAMPLE, detrend=False)
     n = [min(len(x), len(y)) for x, y in zip(xx, eeg)]
-    xx = [nt.multishift(x[:k], LAGS) for x, k in zip(xx, n)]
+    xx = [utils.multishift(x[:k], LAGS) for x, k in zip(xx, n)]
     yy = [y[:len(x), [channel]] for x, y in zip(xx, eeg)]
 
-    aa, bb, rr = nt.cca_crossvalidate(yy, xx, SHIFTS)
+    aa, bb, rr = utils.cca_crossvalidate(yy, xx, SHIFTS)
     test = rr.mean(2)[0]
     fir = bb[0][best][:, 0] * np.sign(aa[0][best][0, 0])
     print(f"peak correlation: {test.max():.4f} at {SHIFTS[test.argmax()] / RATE:+.3f} s")

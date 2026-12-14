@@ -1,26 +1,24 @@
-"""The NoiseTools functions called by the authors' scripts, translated line by line.
+"""Signal processing and CCA utilities used by the figure scripts.
 
-NoiseTools (http://audition.ens.fr/adc/NoiseTools/), version of 29 April 2023,
-with one difference: the covariances that CCA is fitted on are not demeaned.
-The scripts were written for the 2017 version, which did not demean them, and
-Fig_E.m relies on it ("+1 to force CCA to zero out DC").
+The covariances that CCA is fitted on are not demeaned, as in the code the
+paper's figures were made with.
 
 Trials are lists of 2-D arrays, time along the first axis.
 """
 import numpy as np
-from scipy.signal import filtfilt, lfilter
+from scipy.signal import lfilter
 
 EPS = np.finfo(float).eps
 
 
 def dsample(x, factor):
-    """nt_dsample: mean over blocks of `factor` samples."""
+    """Mean over blocks of `factor` samples."""
     n = len(x) // factor
     return x[:n * factor].reshape(n, factor, *x.shape[1:]).mean(1)
 
 
 def smooth(x, width):
-    """nt_smooth: causal boxcar; a fractional width weights the last tap."""
+    """Causal boxcar; a fractional width weights the last tap."""
     k = int(np.floor(width))
     frac = width - k
     if k >= len(x):
@@ -37,14 +35,14 @@ def smooth(x, width):
 
 
 def multismooth(x, widths):
-    """nt_multismooth: every channel smoothed with every width, the widths of
+    """Every channel smoothed with every width, the widths of
     each channel side by side."""
     x = x.reshape(len(x), -1)
     return np.stack([smooth(x, w) for w in widths], 2).reshape(len(x), -1)
 
 
 def demean(x, w=None):
-    """nt_demean, with weights that are 0 or 1, per sample or per sample and channel."""
+    """Remove the mean, with weights that are 0 or 1, per sample or per sample and channel."""
     if w is None:
         return x - x.mean(0)
     if w.ndim == 1 or w.shape[1] == 1:
@@ -53,7 +51,7 @@ def demean(x, w=None):
 
 
 def normcol(x):
-    """nt_normcol: unit mean square in every column."""
+    """Unit mean square in every column."""
     n = (x ** 2).sum(0) / len(x)
     s = np.zeros_like(n)
     s[n != 0] = n[n != 0] ** -0.5
@@ -61,35 +59,38 @@ def normcol(x):
 
 
 def cov(trials, w=None):
-    """nt_cov over trials, without shifts."""
+    """Covariance summed over trials."""
     if w is None:
         return sum(t.T @ t for t in trials)
     return sum((t * u).T @ (t * u) for t, u in zip(trials, w))
 
 
 def pcarot(c):
-    """nt_pcarot: eigenvectors of a covariance, largest eigenvalue first."""
+    """Eigenvectors of a covariance, largest eigenvalue first, each with its
+    largest element positive. The sign matters to CCA model 3, whose filter
+    bank takes differences between neighbouring components."""
     e, v = np.linalg.eigh(c)
     order = np.argsort(-e, kind="stable")
-    return v[:, order], e[order]
+    e, v = e[order], v[:, order]
+    return v * np.sign(v[np.abs(v).argmax(0), range(v.shape[1])]), e
 
 
 def pca(trials, n):
-    """nt_pca without shifts: the first n principal components of all trials
+    """The first n principal components of all trials
     together, and the matrix that makes them."""
     p = pcarot(cov(trials))[0][:, :n]
     return [t @ p for t in trials], p
 
 
 def multishift(x, shifts):
-    """nt_multishift: row t holds x(t + s) for every s, each channel's shifts side by side."""
+    """Row t holds x(t + s) for every s, each channel's shifts side by side."""
     x = x.reshape(len(x), -1)
     n = len(x) - max(shifts)
     return np.hstack([np.stack([x[s:s + n, c] for s in shifts], 1) for c in range(x.shape[1])])
 
 
 def relshift(x, y, shift):
-    """nt_relshift: pair x(t + shift) with y(t)."""
+    """Pair x(t + shift) with y(t)."""
     m = min(len(x), len(y))
     x, y = x[:m], y[:m]
     if shift > 0:
@@ -98,7 +99,7 @@ def relshift(x, y, shift):
 
 
 def regw(y, x, w=None):
-    """The fitted values of nt_regw (regression of y on x), for no weights or
+    """The fitted values of the regression of y on x, for no weights or
     per-channel weights."""
     thresh = 1e-7
     if w is None:
@@ -106,7 +107,7 @@ def regw(y, x, w=None):
         xx = demean(x)
         yy = demean(y)
         d, v = np.linalg.eigh(xx.T @ xx)
-        # here nt_regw divides the diagonal matrix of eigenvalues by its column
+        # the eigenvalues are divided the diagonal matrix of eigenvalues by its column
         # maxima, a least squares solution that keeps d * max(d, 0) / sum(max(d, 0)^2)
         top = np.maximum(d, 0)
         v = v[:, d * top / (top ** 2).sum() > thresh]
@@ -128,7 +129,7 @@ def regw(y, x, w=None):
 
 
 def detrend(x, order, thresh=3, iterations=3):
-    """nt_detrend: robust polynomial detrending. Returns the data and the weights."""
+    """Robust polynomial detrending. Returns the data and the weights."""
     lin = np.linspace(-1, 1, len(x))
     basis = np.stack([lin ** k for k in range(1, order + 1)], 1)
     w = None
@@ -143,72 +144,83 @@ def detrend(x, order, thresh=3, iterations=3):
     return x - trend, w
 
 
-def star(x, thresh=1.0):
-    """nt_star with its defaults: all other channels, depth 1."""
-    smoothing = 10
-    minprop = 0.3
-    box = np.ones(smoothing) / smoothing
+def outliers(x, w, thresh=2, iterations=4):
+    """Outlier samples found and replaced by projection of each channel on the
+    channels most similar to it. Returns the weights (0 for an outlier) and the
+    cleaned data."""
+    x0 = x
+    nchan = x.shape[1]
+    nclosest = min(10, nchan - 1)
+    for _ in range(iterations):
+        patterns, back = np.unique(w, axis=0, return_inverse=True)
+        back = back.ravel()
+        mean = (x0 * w).sum(0) / (w.sum(0) + EPS)
+        x = x0 - mean
+        amp = np.sqrt((x ** 2 * w).sum(0) / w.sum(0))
+        x = x * np.where(amp == 0, 0, 1 / np.where(amp == 0, 1, amp))
+        xw = x * w
+        sims = np.abs((xw.T @ xw) / (w.T @ w)) + 10 * np.eye(nchan)
+        y = x.copy()
+        for c in range(nchan):
+            sim = np.tile(sims[c], (len(patterns), 1))
+            sim[patterns == 0] = 0
+            closest = np.argsort(-np.abs(sim), axis=1, kind="stable") + 1
+            closest[np.take_along_axis(sim, closest - 1, 1) == 0] = 0
+            first = closest[:, 0] == c + 1
+            closest[first, :-1] = closest[first, 1:]
+            closest = closest[:, :-1]
+            groups, inverse = np.unique(closest[:, :nclosest], axis=0, return_inverse=True)
+            group = inverse.ravel()[back]
+            counts = np.bincount(group, minlength=len(groups))
+            valid = np.ones(len(x), bool)
+            valid[counts[group] <= 4] = False
+            for g in np.nonzero(counts > 4)[0]:
+                others = groups[g][groups[g] != 0] - 1
+                rows = np.nonzero(group == g)[0]
+                both = w[:, np.r_[c, others]].all(1)
+                xxx = x[both][:, np.r_[c, others]]
+                if not len(xxx):
+                    continue
+                mn = xxx.mean(0)
+                xxx = xxx - mn
+                ccc = xxx.T @ xxx
+                topcs, e = pcarot(ccc[1:, 1:])
+                topcs = topcs[:, e / e.max() > 1e-15]
+                b = ccc[0, 1:] @ topcs @ np.linalg.inv(topcs.T @ ccc[1:, 1:] @ topcs)
+                y[rows, c] = (x[np.ix_(rows, others)] - mn[1:]) @ (topcs @ b) + mn[0]
+            y[:, c] = fill_gaps(y[:, c], valid, 100)
+        y = y * amp + mean
+        v = min(x0[w != 0].std(ddof=1), y[w != 0].std(ddof=1))
+        w = (np.abs(y - x0) / v < thresh).astype(float)
+    return w, y
 
-    def boxcar(a):
-        return filtfilt(box, 1, a, axis=0, padtype="odd", padlen=3 * (smoothing - 1))
 
-    def projection(c0, i):
-        """Weights that predict channel i from the others (0 for channel i)."""
-        others = np.r_[:i, i + 1:len(c0)]
-        topcs, e = pcarot(c0[np.ix_(others, others)])
-        topcs = topcs[:, e / e.max() > 1e-15]
-        m = topcs.T @ c0[np.ix_(others, others)] @ topcs
-        b = np.linalg.solve(m.T, c0[i, others] @ topcs)
-        p = np.zeros(len(c0))
-        p[others] = topcs @ b
-        return p
-
-    n, nchan = x.shape
-    mn = x.mean(0)
-    x = demean(x)
-    nn = np.sqrt((x ** 2).mean(0))
-    x = normcol(x)
-    if np.any(np.all(x == 0, 0)) or np.any(np.isnan(x)):
-        raise ValueError("flat or NaN channel")
-    x = demean(x)
-    c0 = cov([x])
-
-    left = iterations = 3
-    while left > 0:
-        w = np.ones(n)
-        for i in range(nchan):
-            dx = np.abs(x @ projection(c0, i) - x[:, i]) + EPS
-            if w.any():
-                # with no sample left the mean is NaN, and w stays 0
-                d = boxcar(dx / dx[w != 0].mean()) / thresh
-                w = np.minimum(w, d < 1)
-        if left == iterations and w.mean() < minprop:
-            thresh = thresh * 1.1
-            w = np.ones(n)
-        else:
-            left -= 1
-        x = demean(x, w)
-        c0 = cov([x], [w[:, None]])
-
-    xx = np.abs(x)
-    xx = xx / np.sqrt((xx[w != 0] ** 2).mean(0))
-    xx = boxcar(xx)
-    worst = xx.argmax(1)
-    worst[w != 0] = -1
-    ww = np.ones(x.shape)
-    for i in range(nchan):
-        bad = np.flatnonzero(worst == i)
-        if not len(bad):
-            continue
-        ww[bad, i] = 0
-        x[bad, i] = x[bad] @ projection(c0, i)
-
-    x = demean(x)
-    return x * nn + mn, w, ww
+def fill_gaps(y, w, longest):
+    """Samples where w is False filled in by linear interpolation between the
+    valid samples around them, for gaps of up to `longest` samples."""
+    y = y.copy()
+    w = w.copy()
+    if w.all():
+        return y
+    lone = 1 + np.nonzero(~w[1:-1] & w[:-2] & w[2:])[0]
+    y[lone] = (y[lone - 1] + y[lone + 1]) / 2
+    w[lone] = True
+    start = np.nonzero(w[:-2] & ~w[1:-1])[0]
+    stop = np.nonzero(~w[:-1] & w[1:])[0]
+    if not len(start) or not len(stop):
+        return y
+    if stop[0] < start[0]:
+        stop = stop[1:]
+    start = start[:len(stop)]
+    for size in range(2, longest + 1):
+        i = start[stop - start == size]
+        for k in range(1, size + 1):
+            y[i + k] = (y[i] * (size - k + 1) + y[i + size + 1] * k) / (size + 1)
+    return y
 
 
 def sns0(c, nneighbors, skip=0, wc=None):
-    """nt_sns0: each channel projected on the channels most correlated with it."""
+    """Each channel projected on the channels most correlated with it."""
     if wc is None:
         wc = c
     n = len(c)
@@ -227,15 +239,15 @@ def sns0(c, nneighbors, skip=0, wc=None):
 
 
 def sns(x, nneighbors):
-    """nt_sns without weights."""
+    """Sensor noise suppression, without weights."""
     c = cov([x])
     return x @ sns0(c, nneighbors, 0, c)
 
 
 def find_bad_channels(x, proportion=0.5, thresh1=3, thresh2=None, thresh3=None):
-    """nt_find_bad_channels: the channels where more than `proportion` of the
+    """The channels where more than `proportion` of the
     samples exceed thresh1 times the median absolute value, or thresh2, or
-    differ from their projection on 10 neighbours (nt_sns) by more than thresh3
+    differ from their projection on 10 neighbours (sns) by more than thresh3
     times the median absolute value of that projection."""
     w = np.ones(x.shape)
     if thresh1 is not None:
@@ -250,9 +262,9 @@ def find_bad_channels(x, proportion=0.5, thresh1=3, thresh2=None, thresh3=None):
 
 
 def interpolate_bad_channels(bad, coordinates, n=3):
-    """nt_interpolate_bad_channels: a matrix that keeps the good channels, and
-    one that rebuilds every channel from them, a bad channel from its n
-    nearest good neighbours weighted by inverse distance."""
+    """A matrix that keeps the good channels, and one that rebuilds every
+    channel from them, a bad channel from its n nearest good neighbours
+    weighted by inverse distance."""
     nchans = len(coordinates)
     good = np.setdiff1d(np.arange(nchans), bad)
     from_good = np.eye(nchans)
@@ -266,7 +278,7 @@ def interpolate_bad_channels(bad, coordinates, n=3):
 
 
 def cov_lags(x, y, shifts):
-    """nt_cov_lags for one trial, not demeaned: one covariance of [x y] per shift.
+    """One covariance, not demeaned, of [x y] per shift.
 
     The x and y blocks are the full-trial products minus the rows each shift
     drops, which is the same sum in a different order."""
@@ -294,7 +306,7 @@ def cov_lags(x, y, shifts):
 
 
 def cca_cov(c, m, thresh=1e-12):
-    """nt_cca from a covariance: weights A for the first m columns, B for the
+    """CCA from a covariance: weights A for the first m columns, B for the
     others, and the canonical correlations R."""
     def whitener(cc):
         e, v = np.linalg.eigh(cc)
@@ -319,7 +331,7 @@ def cca_cov(c, m, thresh=1e-12):
 
 
 def cca(xx, yy, shifts):
-    """nt_cca on all trials, one fit per shift. A and B are shift x channel x
+    """CCA on all trials, one fit per shift. A and B are shift x channel x
     component, R is shift x component."""
     c = sum(cov_lags(x, y, shifts) for x, y in zip(xx, yy))
     m = xx[0].shape[1]
@@ -327,7 +339,7 @@ def cca(xx, yy, shifts):
 
 
 def cca_crossvalidate(xx, yy, shifts):
-    """nt_cca_crossvalidate: for every trial, a fit on all the other trials at
+    """For every trial, a fit on all the other trials at
     every shift, scored on that trial. A and B are lists over trials of
     shift x channel x component arrays, R is component x shift x trial."""
     c = [cov_lags(x, y, shifts) for x, y in zip(xx, yy)]
@@ -357,7 +369,7 @@ def score(xx, yy, aa, bb, k, shift):
 
 def stack(fits, n):
     """Fits that may keep fewer than n components, padded with zeros like
-    nt_cca does for 3-D covariances."""
+    for 3-D covariances."""
     a = np.zeros((len(fits), fits[0][0].shape[0], n))
     b = np.zeros((len(fits), fits[0][1].shape[0], n))
     r = np.zeros((len(fits), n))

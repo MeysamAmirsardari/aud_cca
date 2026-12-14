@@ -6,23 +6,23 @@ Writes results/fig2.npz, which fig3.py reads for the channel and the shift.
 """
 import numpy as np
 
-import noisetools as nt
+import utils
 import pipeline
 import plotting
 from pipeline import EXAMPLE, MODELS, RATE, RESULTS, SHIFTS, load
 
 
 def main():
-    xx, eeg = load(EXAMPLE)
-    topcs = nt.pcarot(nt.cov(eeg))[0][:, :80]
-    yy = [y @ topcs for y in eeg]
+    xx, pcs, eeg = load(EXAMPLE)
+    topcs = utils.pcarot(utils.cov(pcs))[0][:, :80]
+    yy = [y @ topcs for y in pcs]
     n = [min(len(x), len(y)) for x, y in zip(xx, yy)]
-    xx = [nt.demean(x[:k]) for x, k in zip(xx, n)]
-    yy = [nt.demean(y[:k]) for y, k in zip(yy, n)]
+    xx = [utils.demean(x[:k]) for x, k in zip(xx, n)]
+    yy = [utils.demean(y[:k]) for y, k in zip(yy, n)]
     eeg = [y[:k] for y, k in zip(eeg, n)]
 
-    _, _, train = nt.cca(yy, xx, SHIFTS)
-    aa, bb, rr = nt.cca_crossvalidate(yy, xx, SHIFTS)
+    _, _, train = utils.cca(yy, xx, SHIFTS)
+    aa, bb, rr = utils.cca_crossvalidate(yy, xx, SHIFTS)
     test = rr.mean(2)[0]
     best = test.argmax()
 
